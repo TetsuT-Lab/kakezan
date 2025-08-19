@@ -1,0 +1,373 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+
+/**
+ * かけ算フローゲーム（知的障害のある小3児童向け）
+ * 単一ファイルReact版（Vercelでそのまま動かす想定 / shadcn不要）
+ * - 全10問
+ * - 3択。右→左に大きく流れる選択肢をタップ/クリックで回答
+ * - 正解/不正解の反応は画面中央の巨大表示 + 画面全体の動き
+ * - 正解時に花火（簡易コンフェッティ）を打ち上げ
+ * - 明るい配色、文字大きめ、シンプルUI
+ *
+ * ■ 想定導入
+ *   - Vite + React プロジェクトの src/App.jsx などに貼り付け
+ *   - Tailwind を使う前提（Vercelデプロイ手順は本文参照）
+ */
+
+export default function App() {
+  const TOTAL_QUESTIONS = 10;
+  const [qIndex, setQIndex] = useState(0);
+  const [question, setQuestion] = useState(makeQuestion());
+  const [choices, setChoices] = useState(() => makeChoices(question.answer));
+  const [locked, setLocked] = useState(false);
+  const [isCorrect, setIsCorrect] = useState(null as null | boolean);
+  const [showOverlay, setShowOverlay] = useState(false);
+  const [score, setScore] = useState(0);
+  const [finished, setFinished] = useState(false);
+
+  const containerRef = useRef<HTMLDivElement>(null);
+  const confettiRef = useRef<HTMLCanvasElement>(null);
+
+  // 質問を生成（1〜9の九九）
+  function makeQuestion() {
+    const a = randInt(1, 9);
+    const b = randInt(1, 9);
+    return { a, b, answer: a * b };
+  }
+
+  // 選択肢3つを生成（正解 + 誤答2つ）
+  function makeChoices(answer: number) {
+    const wrongs = new Set<number>();
+    while (wrongs.size < 2) {
+      // 正解±1〜±9 あたりを中心に自然な誤差を作る（0や負は除外）
+      const offset = randInt(-9, 9);
+      const val = answer + offset;
+      if (val > 0 && val !== answer) wrongs.add(val);
+    }
+    const arr = [answer, ...wrongs];
+    // シャッフル
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    // それぞれにレーン/速度を与える
+    return arr.map((v, i) => ({
+      value: v,
+      id: `${Date.now()}-${i}-${Math.random()}`,
+      lane: i, // 0/1/2
+      speed: 12 + Math.random() * 6, // 秒（ゆっくり流れる）
+    }));
+  }
+
+  // 次の問題へ
+  function nextQuestion() {
+    const next = qIndex + 1;
+    if (next >= TOTAL_QUESTIONS) {
+      setFinished(true);
+      return;
+    }
+    const q = makeQuestion();
+    setQIndex(next);
+    setQuestion(q);
+    setChoices(makeChoices(q.answer));
+    setLocked(false);
+    setIsCorrect(null);
+    setShowOverlay(false);
+    clearConfetti();
+  }
+
+  function onPick(choiceValue: number) {
+    if (locked || finished) return;
+    const correct = choiceValue === question.answer;
+    setLocked(true);
+    setIsCorrect(correct);
+    setShowOverlay(true);
+    if (correct) {
+      setScore((s) => s + 1);
+      boomConfetti();
+      // 1.2秒後に自動で次へ
+      setTimeout(nextQuestion, 1200);
+    } else {
+      // 1.6秒見せて手動でOKボタン/自動次へ
+      setTimeout(() => {
+        setShowOverlay(false);
+        setLocked(false);
+      }, 1600);
+    }
+  }
+
+  function restart() {
+    const q = makeQuestion();
+    setQIndex(0);
+    setQuestion(q);
+    setChoices(makeChoices(q.answer));
+    setLocked(false);
+    setIsCorrect(null);
+    setShowOverlay(false);
+    setScore(0);
+    setFinished(false);
+    clearConfetti();
+  }
+
+  // シンプル花火（コンフェッティ）
+  const confetti = useMemo(() => new ConfettiEngine(confettiRef), []);
+  function boomConfetti() {
+    confetti.burst();
+    try { navigator.vibrate?.(80); } catch {}
+  }
+  function clearConfetti() { confetti.clear(); }
+
+  return (
+    <div ref={containerRef} className="min-h-screen w-full bg-gradient-to-b from-yellow-100 via-pink-100 to-blue-100 flex flex-col items-center justify-start">
+      <header className="w-full max-w-5xl px-4 pt-6 flex items-center justify-between">
+        <div className="text-lg md:text-2xl font-bold text-fuchsia-700 drop-shadow">かけ算ゲーム</div>
+        <div className="flex items-center gap-3">
+          <span className="text-base md:text-xl font-semibold text-sky-700">{qIndex + 1} / {TOTAL_QUESTIONS}</span>
+          <span className="px-3 py-1 rounded-full bg-white/80 shadow text-base md:text-xl font-bold text-emerald-700">得点 {score}</span>
+        </div>
+      </header>
+
+      {/* 問題 */}
+      <div className="w-full max-w-5xl px-4 mt-4 text-center">
+        <div className="mx-auto inline-block px-6 py-4 rounded-2xl bg-white shadow-lg border-4 border-yellow-300">
+          <div className="text-2xl md:text-5xl font-extrabold text-indigo-700 tracking-widest">
+            {question.a} × {question.b} = ?
+          </div>
+        </div>
+        <p className="mt-3 text-lg md:text-2xl text-gray-700 font-semibold">ながれてくる こたえを タップしよう！</p>
+      </div>
+
+      {/* 流れる3択レーン */}
+      <div className="relative mt-8 w-full max-w-5xl flex-1 px-2">
+        <div className="space-y-6">
+          {[0,1,2].map((lane) => (
+            <Lane
+              key={`lane-${lane}`}
+              lane={lane}
+              choices={choices.filter((c) => c.lane === lane)}
+              onPick={onPick}
+              locked={locked}
+            />
+          ))}
+        </div>
+      </div>
+
+      {/* フッター / リスタート */}
+      <footer className="w-full max-w-5xl px-4 py-6 flex items-center justify-between">
+        <button
+          onClick={restart}
+          className="text-base md:text-xl font-bold px-5 py-3 rounded-2xl bg-white shadow active:scale-95 border-2 border-sky-300"
+        >やりなおす</button>
+        <div className="text-sm md:text-base text-gray-600">正解で花火があがるよ！</div>
+      </footer>
+
+      {/* オーバーレイ（正解/不正解の巨大表示） */}
+      {showOverlay && (
+        <div className="fixed inset-0 bg-black/30 backdrop-blur-sm flex items-center justify-center z-30">
+          <div className={`px-8 py-6 md:px-16 md:py-12 rounded-3xl shadow-2xl border-4 ${
+            isCorrect ? "bg-emerald-100 border-emerald-400" : "bg-rose-100 border-rose-400"
+          } animate-pop`}
+          >
+            <div className={`text-5xl md:text-7xl font-black ${
+              isCorrect ? "text-emerald-700" : "text-rose-700"
+            } drop-shadow`}>{isCorrect ? "せいかい！" : "ざんねん！"}</div>
+            <div className="text-3xl md:text-5xl font-extrabold text-indigo-700 mt-3 drop-shadow">
+              {question.a} × {question.b} = {question.answer}
+            </div>
+            {!isCorrect && (
+              <div className="mt-6 flex justify-center">
+                <button onClick={nextQuestion} className="px-6 py-3 text-2xl font-bold rounded-2xl bg-white border-2 border-yellow-400 shadow active:scale-95">つぎへ</button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 終了画面 */}
+      {finished && (
+        <div className="fixed inset-0 bg-white/90 flex items-center justify-center z-40">
+          <div className="bg-white border-4 border-fuchsia-300 rounded-3xl p-8 md:p-12 text-center shadow-2xl animate-pop">
+            <div className="text-4xl md:text-6xl font-black text-fuchsia-700 drop-shadow">おわり！</div>
+            <div className="mt-4 text-2xl md:text-4xl font-extrabold text-indigo-700">得点：{score} / {TOTAL_QUESTIONS}</div>
+            <button onClick={restart} className="mt-8 px-8 py-4 rounded-2xl text-2xl font-bold bg-yellow-300 border-2 border-yellow-500 shadow active:scale-95">もういちど！</button>
+          </div>
+        </div>
+      )}
+
+      {/* コンフェッティ用キャンバス */}
+      <canvas ref={confettiRef} className="pointer-events-none fixed inset-0 z-20" />
+
+      {/* スタイル（アニメーションCSS） */}
+      <style>{`
+        @keyframes flowLeft {
+          0% { transform: translateX(100vw) rotate(0deg); }
+          100% { transform: translateX(-120%) rotate(2turn); }
+        }
+        @keyframes pop {
+          0% { transform: scale(0.7); opacity: 0; }
+          100% { transform: scale(1); opacity: 1; }
+        }
+        .animate-pop { animation: pop 0.15s ease-out both; }
+      `}</style>
+    </div>
+  );
+}
+
+/** レーン（選択肢が右から左へ流れる） */
+function Lane({ lane, choices, onPick, locked }: {
+  lane: number;
+  choices: { value: number; id: string; lane: number; speed: number }[];
+  onPick: (v: number) => void;
+  locked: boolean;
+}) {
+  const colors = [
+    { bg: "bg-cyan-200", border: "border-cyan-400", text: "text-cyan-900" },
+    { bg: "bg-amber-200", border: "border-amber-400", text: "text-amber-900" },
+    { bg: "bg-lime-200", border: "border-lime-400", text: "text-lime-900" },
+  ];
+  const c = colors[lane % colors.length];
+  return (
+    <div className={`relative overflow-hidden rounded-2xl h-24 md:h-28 bg-white/70 border-4 ${c.border} shadow-inner`}>
+      {/* 装飾格子 */}
+      <div className="absolute inset-0 opacity-20 bg-[radial-gradient(circle_at_1px_1px,#000_1px,transparent_1px)] [background-size:16px_16px]" />
+      <div className="absolute inset-0 flex items-center">
+        {choices.map((ch, idx) => (
+          <ChoiceBubble key={ch.id} value={ch.value} speedSec={ch.speed} delaySec={idx * 1.2} color={c} onPick={onPick} locked={locked} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ChoiceBubble({ value, speedSec, delaySec, color, onPick, locked }: {
+  value: number;
+  speedSec: number;
+  delaySec: number;
+  color: { bg: string; border: string; text: string };
+  onPick: (v: number) => void;
+  locked: boolean;
+}) {
+  return (
+    <button
+      disabled={locked}
+      onClick={() => onPick(value)}
+      className={`select-none absolute top-1/2 -translate-y-1/2 px-6 md:px-8 py-3 md:py-4 rounded-3xl border-4 ${color.bg} ${color.border} ${color.text} text-3xl md:text-5xl font-black shadow-lg active:scale-95 focus:outline-none`}
+      style={{ animation: `flowLeft linear ${speedSec}s ${delaySec}s both` }}
+    >
+      {value}
+    </button>
+  );
+}
+
+/*** ユーティリティ ***/
+function randInt(min: number, max: number) {
+  return Math.floor(Math.random() * (max - min + 1)) + min;
+}
+
+/**
+ * とても軽量なコンフェッティ（花火）エンジン
+ * 追加ライブラリなし。キャンバスに矩形/円粒子をばら撒く
+ */
+class ConfettiEngine {
+  private ctx: CanvasRenderingContext2D | null = null;
+  private canvas: HTMLCanvasElement | null = null;
+  private particles: ConfettiParticle[] = [];
+  private rafId: number | null = null;
+  private lastTime = 0;
+
+  constructor(ref: React.RefObject<HTMLCanvasElement>) {
+    this.canvas = ref.current as HTMLCanvasElement | null;
+    // 遅延初期化：描画ループは burst() 時に回す
+    const resize = () => {
+      if (!this.canvas) return;
+      this.canvas.width = window.innerWidth;
+      this.canvas.height = window.innerHeight;
+      this.ctx = this.canvas.getContext("2d");
+    };
+    setTimeout(resize, 0);
+    window.addEventListener("resize", resize);
+  }
+
+  burst(count = 120) {
+    if (!this.canvas) return;
+    const colors = ["#ef4444", "#f59e0b", "#10b981", "#3b82f6", "#a855f7", "#ec4899", "#84cc16", "#06b6d4"]; // 明るめ
+    for (let i = 0; i < count; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 3 + Math.random() * 5;
+      const vx = Math.cos(angle) * speed;
+      const vy = Math.sin(angle) * speed - 6; // 上向きに初速
+      const size = 6 + Math.random() * 10;
+      const color = colors[Math.floor(Math.random() * colors.length)];
+      const shape = Math.random() < 0.7 ? "rect" : "circle";
+      this.particles.push({
+        x: this.canvas.width / 2,
+        y: this.canvas.height / 2,
+        vx, vy,
+        size,
+        color,
+        life: 0,
+        maxLife: 80 + Math.random() * 40,
+        rotation: Math.random() * Math.PI * 2,
+        shape,
+      });
+    }
+    if (this.rafId == null) this.loop();
+  }
+
+  clear() {
+    this.particles = [];
+    if (this.ctx && this.canvas) this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    if (this.rafId != null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  private loop = (t = 0) => {
+    this.rafId = requestAnimationFrame(this.loop);
+    if (!this.ctx || !this.canvas) return;
+
+    const dt = Math.min(32, t - this.lastTime || 16) / 16; // 60fps基準
+    this.lastTime = t as number;
+
+    // 物理更新
+    const g = 0.35; // 重力
+    this.particles.forEach((p) => {
+      p.vy += g * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.rotation += 0.1 * dt;
+      p.life += dt * 16;
+    });
+    // 画面外 or 寿命で削除
+    this.particles = this.particles.filter((p) => p.y < this.canvas!.height + 60 && p.life < p.maxLife);
+
+    // クリア & 描画
+    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    this.particles.forEach((p) => {
+      this.ctx!.save();
+      this.ctx!.translate(p.x, p.y);
+      this.ctx!.rotate(p.rotation);
+      this.ctx!.fillStyle = p.color;
+      if (p.shape === "rect") {
+        this.ctx!.fillRect(-p.size/2, -p.size/2, p.size, p.size);
+      } else {
+        this.ctx!.beginPath();
+        this.ctx!.arc(0, 0, p.size/2, 0, Math.PI * 2);
+        this.ctx!.fill();
+      }
+      this.ctx!.restore();
+    });
+
+    if (this.particles.length === 0) {
+      // 終了
+      cancelAnimationFrame(this.rafId!);
+      this.rafId = null;
+    }
+  };
+}
+
+type ConfettiParticle = {
+  x: number; y: number; vx: number; vy: number; size: number; color: string;
+  life: number; maxLife: number; rotation: number; shape: "rect" | "circle";
+};
